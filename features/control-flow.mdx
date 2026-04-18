@@ -1,0 +1,180 @@
+---
+title: "Control flow obfuscation (experimental)"
+description: "Garble's experimental control flow obfuscation flattens and scrambles function bodies using SSA analysis, making static analysis of logic significantly harder."
+---
+
+Standard garble obfuscation makes names and paths unrecognizable, but the control flow of a function—the sequence of branches, loops, and conditions—remains intact. A reverse engineer can still read decompiled pseudocode and understand what a function does, even if every identifier is a hash. Control flow obfuscation changes that by restructuring the function itself.
+
+This feature is **experimental**. It is not enabled by a flag; instead, it requires an environment variable and explicit opt-in per function via a source comment.
+
+## Enabling control flow obfuscation
+
+Set the environment variable before running garble:
+
+```bash
+GARBLE_EXPERIMENTAL_CONTROLFLOW=1 garble build ./...
+```
+
+With the environment variable set, only functions annotated with a `//garble:controlflow` comment are transformed. Functions without the comment are compiled normally.
+
+## Per-function opt-in
+
+Place the comment immediately above the `func` keyword:
+
+```go
+// Obfuscate with default parameters
+//garble:controlflow
+func main() {
+    println("Hello world!")
+}
+
+// Obfuscate with maximum parameters
+//garble:controlflow block_splits=max junk_jumps=max flatten_passes=max
+func sensitiveFunc() {
+    // ... sensitive logic ...
+}
+```
+
+You can apply different parameter combinations to different functions in the same file, letting you target the most sensitive code with the heaviest obfuscation while keeping overall build time reasonable.
+
+## How it works
+
+Garble converts the function's `go/ast` representation into SSA (Static Single Assignment) form using `golang.org/x/tools/go/ssa`, applies a series of structural transformations, then converts the SSA back into a `go/ast` tree for compilation. The pipeline runs in this order:
+
+<Steps>
+  <Step title="Block splitting">
+    Large SSA basic blocks are split into smaller pieces. This increases the number of blocks available for later stages to work with, and is especially useful for functions with few branches.
+  </Step>
+  <Step title="Junk jumps">
+    Dead-end jump chains are inserted between blocks. These jumps are never taken at runtime but appear as reachable code to a static analyzer, inflating the apparent complexity of the control flow graph.
+  </Step>
+  <Step title="Control flow flattening">
+    The original control flow graph is dismantled and replaced with a state-machine dispatcher. All blocks become cases in a flat switch-like structure driven by a state variable. The original sequence of execution is encoded in the state transitions, making it very difficult to reconstruct by reading the code linearly.
+  </Step>
+  <Step title="Control flow hardening (optional)">
+    The dispatcher state variable is additionally obfuscated through XOR masks or delegate tables, making symbolic execution and pattern-matching attacks on the dispatcher harder.
+  </Step>
+  <Step title="Trash blocks">
+    Unreachable blocks containing random calls to existing dependencies are inserted into the function. These blocks are never executed but create a large number of references to methods and variables, obscuring which references are real.
+  </Step>
+</Steps>
+
+## Parameters reference
+
+All parameters go on the `//garble:controlflow` comment line. Parameters not specified use their defaults.
+
+<AccordionGroup>
+  <Accordion title="block_splits (default: 0)">
+    Splits the largest SSA block into 2 parts of random size, repeated up to `block_splits` times. Splitting stops early if no block has 3 or more SSA instructions remaining.
+
+    Use `block_splits=max` to split as many times as possible.
+
+    **Note**: This parameter only affects the final binary when used alongside `flatten_passes`. Without flattening, block splits are structural but produce no observable obfuscation in the output.
+
+    This parameter is most useful for functions that have few branches (`if`, `switch`, etc.) and would otherwise produce a flat SSA graph with very few blocks for the flattener to work with.
+  </Accordion>
+
+  <Accordion title="junk_jumps (default: 0, max: 1024)">
+    Adds `junk_jumps` dead-end jump chains to the control flow graph. Each junk jump adds a chain of gotos that terminates at an unreachable dead end.
+
+    Junk jumps increase the apparent complexity of the function linearly with the parameter value.
+
+    **Note**: Like block splits, junk jumps only affect the binary when used with `flatten_passes`.
+  </Accordion>
+
+  <Accordion title="flatten_passes (default: 1, max: 4)">
+    Applies full [control flow flattening](https://github.com/obfuscator-llvm/obfuscator/wiki/Control-Flow-Flattening) to the function, repeated `flatten_passes` times. Each pass re-flattens the already-flattened output.
+
+    This is the most important parameter. Without at least one flatten pass, `block_splits` and `junk_jumps` have no effect on the output binary.
+
+    **Complexity warning**: Unlike junk jumps, repeated flattening increases complexity non-linearly. Going from `flatten_passes=3` to `flatten_passes=4` can increase block count by 4×. Values above 3 are not recommended for most code. See the [complexity benchmark](#complexity-benchmark) below.
+  </Accordion>
+
+  <Accordion title="flatten_hardening (default: empty)">
+    Applies additional obfuscation to the dispatcher state variable. Supported values (comma-separated):
+
+    - **`xor`**: XOR-masks the state variable with a per-function key derived at init time from obfuscated byte arrays. The effective state value is the XOR of the stored variable and the key, so the raw value in the variable is never the logical state index.
+    - **`delegate_table`**: Replaces direct state assignments with calls into a table of closures that perform the XOR computation. This adds an extra layer of indirection, making it harder to trace state values through symbolic execution.
+
+    These can be combined: `flatten_hardening=xor,delegate_table`
+  </Accordion>
+
+  <Accordion title="trash_blocks (default: 0, max: 1024)">
+    Generates `trash_blocks` unreachable blocks containing random calls to functions from the package's existing direct and indirect dependencies. No new imports are added; trash blocks use only packages already transitively imported.
+
+    Trash blocks are never executed but create many references to real methods and variables, making it harder to identify which references correspond to the function's actual logic.
+
+    **Note**: Requires `flatten_passes` to have any effect on the output binary.
+  </Accordion>
+</AccordionGroup>
+
+## Complexity benchmark
+
+The table below shows block counts for a representative sort function (8 blocks before obfuscation) with various parameter combinations. Use it to calibrate how aggressive to be with your settings.
+
+```go
+// The function used for benchmarking
+func sort(arr []int) []int {
+    for i := 0; i < len(arr)-1; i++ {
+        for j := 0; j < len(arr)-i-1; j++ {
+            if arr[j] > arr[j+1] {
+                arr[j], arr[j+1] = arr[j+1], arr[j]
+            }
+        }
+    }
+    return arr
+}
+```
+
+| flatten_passes | block_splits | junk_jumps | block_count |
+|:--------------:|:------------:|:----------:|:-----------:|
+| 1 | 0 | 0 | 32 |
+| 1 | 10 | 0 | 62 |
+| 1 | 0 | 10 | 62 |
+| 1 | 10 | 10 | 92 |
+| 1 | 0 | 100 | 332 |
+| 1 | 100 | 100 | 395 |
+| 2 | 0 | 0 | 123 |
+| 2 | 10 | 0 | 233 |
+| 2 | 0 | 100 | 1223 |
+| 2 | 100 | 100 | 1454 |
+| 3 | 0 | 0 | 486 |
+| 3 | 10 | 0 | 916 |
+| 3 | 0 | 100 | 4786 |
+| 3 | 100 | 100 | 5689 |
+| 4 | 0 | 0 | 1937 |
+| 4 | 10 | 0 | 3647 |
+| 4 | 0 | 100 | 19037 |
+| 4 | 100 | 100 | 22628 |
+
+<Warning>
+`flatten_passes=4` with high `junk_jumps` can produce over 22,000 blocks in a single function. This will cause compile times to spike dramatically and the resulting binary to be significantly larger. In most cases, `flatten_passes=2` or `flatten_passes=3` provides strong obfuscation without runaway complexity.
+</Warning>
+
+## Caveats
+
+<Warning>
+Control flow obfuscation breaks lazy iteration over maps. Go's `range` over a map uses a lazy iterator internally, and the SSA-to-AST conversion that garble performs is incompatible with it. Garble handles this automatically by inserting polyfills where needed (see `internal/ssa2ast/polyfill.go`), but this adds overhead. Avoid applying control flow obfuscation to functions with map iteration in hot paths if performance is critical.
+</Warning>
+
+## Recommended usage patterns
+
+For most use cases, start with the defaults and increase parameters only for your most sensitive functions:
+
+```go
+// Most functions: default parameters are sufficient
+//garble:controlflow
+func handleRequest(r *Request) (*Response, error) {
+    // ...
+}
+
+// License checks, crypto key derivation, or other critical logic:
+//garble:controlflow flatten_passes=3 junk_jumps=50 block_splits=10
+func validateLicense(key []byte) bool {
+    // ...
+}
+```
+
+<Tip>
+Apply heavier parameters to functions where the logic itself is the secret—not just the names. Control flow obfuscation is most valuable for algorithms whose structure would reveal intellectual property or security-critical behavior to a decompiler user.
+</Tip>

@@ -1,97 +1,76 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Garble: Obfuscate Go builds"
+description: "Garble wraps the Go toolchain to produce binaries that work correctly but reveal as little as possible about the original source code."
 ---
 
-## Setting up
+Garble is a Go build obfuscator that wraps `go build`, `go test`, and `go run` to produce binaries hardened against reverse engineering. It replaces identifiers, package paths, and position information with short base64 hashes — without requiring any changes to your source code.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install garble with a single `go install` command and verify your setup
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build your first obfuscated binary in under five minutes
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Commands" icon="terminal" href="/commands/build">
+    Reference for `garble build`, `test`, `run`, and `reverse`
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Obfuscation features" icon="shield" href="/features/how-it-works">
+    Learn what garble obfuscates and how each feature works
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why garble?
 
-Everything you need to create world-class documentation.
+Go binaries retain a surprising amount of source information even after stripping debug symbols — function names, type names, package paths, and file positions all survive in the final binary for use by the runtime's panic handler, reflection, and profiling tools.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+Garble removes or hashes this information while preserving correct runtime behavior:
 
-## Need inspiration?
+<CardGroup cols={2}>
+  <Card title="Identifier obfuscation" icon="hash" href="/features/how-it-works">
+    Replaces all function, type, and variable names with short base64 hashes
+  </Card>
+  <Card title="Literal obfuscation" icon="quote-left" href="/features/literal-obfuscation">
+    Transforms string and numeric literals into runtime-evaluated expressions
+  </Card>
+  <Card title="Tiny mode" icon="compress" href="/features/tiny-mode">
+    Strips additional metadata to reduce binary size by ~15%
+  </Card>
+  <Card title="Control flow obfuscation" icon="shuffle" href="/features/control-flow">
+    Flattens and scrambles function control flow to frustrate analysis
+  </Card>
+</CardGroup>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## How it works
+
+Garble wraps every call the Go toolchain makes to the compiler and linker via `-toolexec`. This means you get full module support, build caching, and incremental rebuilds — garble only re-obfuscates packages that have changed.
+
+<Steps>
+  <Step title="Install garble">
+    ```bash
+    go install mvdan.cc/garble@latest
+    ```
+  </Step>
+  <Step title="Build your program">
+    Replace `go build` with `garble build`:
+    ```bash
+    garble build ./cmd/myapp
+    ```
+  </Step>
+  <Step title="Run tests with obfuscation">
+    Use `garble test` to verify your program still works when obfuscated:
+    ```bash
+    garble test ./...
+    ```
+  </Step>
+  <Step title="De-obfuscate stack traces">
+    Use `garble reverse` to translate obfuscated panic output back to readable names:
+    ```bash
+    garble reverse ./cmd/myapp panic-output.txt
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  Garble requires Go 1.26 or later. Use `go install mvdan.cc/garble@latest` to always get the newest release.
+</Note>

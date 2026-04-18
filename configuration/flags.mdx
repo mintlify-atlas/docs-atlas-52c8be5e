@@ -1,0 +1,59 @@
+---
+title: "Garble flags reference"
+description: "Complete reference for all garble-specific flags: -literals, -tiny, -seed, -debug, and -debugdir. Flags must precede the subcommand."
+---
+
+Garble flags must be placed **before** the subcommand, not after it. This is because garble parses its own flags first, then hands the remaining arguments to the underlying `go` toolchain. Go build flags (such as `-tags`, `-ldflags`, or `-race`) belong after the subcommand. Mixing the two positions will result in an error.
+
+<CodeGroup>
+
+```bash Correct
+# Garble flags before the command, Go build flags after
+garble -literals -seed=o9WDTZ4CN4w build -tags=purego ./cmd/foo
+```
+
+```bash Wrong
+# Garble flags after the command will error
+garble build -literals ./cmd/foo
+```
+
+</CodeGroup>
+
+## Flags
+
+<ParamField path="-literals" type="boolean" default="false">
+  Obfuscate literals such as strings. When enabled, literal expressions (including string constants injected via `-ldflags=-X`) are replaced with more complex expressions that resolve to the same value at run time. This feature is opt-in because it can cause slowdowns depending on the input code.
+
+  Note that literals used in constant expressions (such as `const` declarations) cannot be obfuscated, since they are resolved at compile time.
+</ParamField>
+
+<ParamField path="-tiny" type="boolean" default="false">
+  Optimize for binary size, losing some ability to reverse the obfuscation. With this flag, position information is removed entirely rather than being obfuscated, and runtime code that prints panics, fatal errors, and trace or debug information is also removed. This can make binaries around 15% smaller.
+
+  When `-tiny` is set, panics will exit the program silently without printing a stack trace. As a result, `garble reverse` is generally not useful in this mode.
+</ParamField>
+
+<ParamField path="-seed" type="string" default="">
+  Provide a base64-encoded seed to use for obfuscation randomness. The seed must decode to at least 8 bytes; only the first 8 bytes are used. Accepts the special value `random` to generate a new random seed for each build.
+
+  When `-seed=random` is used, garble prints the chosen seed to stderr so that you can reproduce the build later if needed. If a custom seed is lost, `garble reverse` will not work for binaries built with that seed.
+
+  Example values:
+
+  - `-seed=o9WDTZ4CN4w` — a fixed base64-encoded seed
+  - `-seed=random` — a fresh random seed per build
+</ParamField>
+
+<ParamField path="-debug" type="boolean" default="false">
+  Print debug logs to stderr. Garble deduplicates repeated log lines to keep the output readable. Useful when diagnosing unexpected obfuscation behavior.
+</ParamField>
+
+<ParamField path="-debugdir" type="string" default="">
+  Write the original source trees and their obfuscated counterparts to the specified directory. Useful for inspecting exactly what garble is transforming. The directory is cleared and recreated on each run; if it already contains unknown files, garble will refuse to proceed.
+
+  Example: `-debugdir=out`
+</ParamField>
+
+<Note>
+  Garble flags are passed down to each toolexec subprocess automatically, so all garble processes see the same flag values.
+</Note>

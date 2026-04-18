@@ -1,0 +1,106 @@
+---
+title: "Deterministic builds and obfuscation seeds"
+description: "Garble builds are deterministic by default, producing the same obfuscated output given the same inputs. Use -seed to control or randomize the obfuscation seed."
+---
+
+Garble produces deterministic output. Given identical source code, the same version of garble, the same version of Go, and the same build parameters (target OS, architecture, build tags), you will always get a byte-for-byte identical binary. This is not an accident—it is a design goal that enables build caching and `garble reverse`.
+
+## Why determinism matters
+
+**Build caching**: Because garble's output is deterministic, Go's build cache works correctly. If you build a package, change an unrelated package, and rebuild, garble does not re-obfuscate the unchanged package. The cached obfuscated object file is reused directly.
+
+**`garble reverse`**: When a panic or crash occurs in a garble-obfuscated binary, the stack trace contains hashed names and hashed filenames. `garble reverse` recovers the original names by recomputing the same hashes using the same inputs. This only works if the obfuscation is reproducible—random per-build obfuscation would make crashes permanently undebuggable.
+
+## What makes the default seed
+
+By default, garble constructs a per-package seed from four inputs combined via SHA-256:
+
+| Input | Purpose |
+|-------|---------|
+| Garble binary's content ID | Changes when garble itself is updated |
+| Go toolchain version | Changes across Go releases |
+| Package source code (action ID) | Changes when the package changes |
+| Build parameters (`GOOS`, `-tags`, `GOARCH`, etc.) | Changes for cross-compiled builds |
+
+This means the obfuscated names for a package change automatically whenever any of these inputs change—even if you do not explicitly rotate a seed.
+
+## The -seed flag
+
+The `-seed` flag lets you provide your own obfuscation randomness seed, overriding the default derivation. The seed must be provided as an unpadded base64-encoded value of at least 8 bytes.
+
+```bash
+# Fixed seed (reproducible across any machine with the same source)
+garble -seed=o9WDTZ4CN4w build ./...
+
+# Random seed (garble prints the chosen seed to stderr before building)
+garble -seed=random build ./...
+```
+
+When you provide a seed, garble uses it as the salt for all hash computations instead of the package action ID. The package import path is still included to distinguish packages from each other, but the garble binary version and Go toolchain version are no longer part of the hash.
+
+### Seed format requirements
+
+- Must be base64-encoded (URL encoding, with or without padding)
+- Must decode to at least 8 bytes
+- Extra bytes beyond 8 are ignored with a warning:
+
+```
+warning: -seed only uses the first 8 bytes, ignoring N extra bytes
+```
+
+### Random seed output
+
+When `-seed=random` is used, garble generates a cryptographically random 8-byte seed and prints it to stderr before the build starts:
+
+```
+-seed chosen at random: o9WDTZ4CN4w
+```
+
+<Warning>
+Save this output. If the build produces a binary that later crashes in production and you need to use `garble reverse`, you must provide the same seed that was used during the build. A lost random seed means the crash is unrecoverable through `garble reverse`.
+</Warning>
+
+## When to use a custom seed
+
+<AccordionGroup>
+  <Accordion title="Debugging and reproduction">
+    If you encounter a build failure or incorrect obfuscation behavior and need to reproduce it exactly on a different machine or in a CI environment, use a fixed seed. The default seed includes the garble binary version, which may differ between machines.
+
+    ```bash
+    garble -seed=AAAAAAAAAA8 build ./...
+    ```
+
+    Share the seed value with the team member investigating the issue.
+  </Accordion>
+
+  <Accordion title="Security: rotating seeds across releases">
+    The default seed changes automatically when garble or Go versions change. However, if you ship multiple builds that use the same garble and Go versions (for example, patch releases), the obfuscation of Go's standard library will be identical across those builds.
+
+    A reverse engineer who has access to two builds can diff the obfuscated standard library symbols to infer which Go version was used—standard library obfuscation patterns are version-specific. Rotating the seed across releases prevents this information from leaking.
+
+    ```bash
+    # In your release pipeline, inject a per-release seed
+    garble -seed=$(openssl rand -base64 8) build ./cmd/myapp
+    ```
+
+    Store the seed securely alongside the build artifacts so `garble reverse` remains possible.
+  </Accordion>
+
+  <Accordion title="Reproducible release artifacts">
+    Some organizations require that release artifacts are reproducible for audit purposes. The default seed is already deterministic given fixed garble and Go versions, but if you need to guarantee byte-for-byte identical artifacts regardless of which CI machine or developer built them, a fixed seed removes any remaining sources of variation.
+  </Accordion>
+</AccordionGroup>
+
+## Determinism limitations
+
+Garble's output is deterministic given the same inputs, but "same inputs" is strict:
+
+- Changing the garble version changes default seeds for all packages
+- Changing the Go version changes default seeds for all packages
+- Any change to a package's source changes its default seed
+
+If you use the default seed and update garble or Go between builds, the obfuscated names will change. This is intentional (see the security consideration above), but it means that `garble reverse` from before the update will not work on stack traces produced after the update.
+
+<Tip>
+For long-lived production deployments where crash investigation is important, consider using a fixed `-seed` tied to each release version. Store the seed in your secrets manager alongside the release's source code. This lets you run `garble reverse` against any historical crash, regardless of which garble or Go version you are currently using.
+</Tip>

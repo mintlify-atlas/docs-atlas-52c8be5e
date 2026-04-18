@@ -1,0 +1,77 @@
+---
+title: "garble run — execute an obfuscated Go program"
+description: "garble run obfuscates and immediately executes a Go program, useful for quickly verifying a main package still works after obfuscation."
+---
+
+`garble run` is a direct replacement for `go run` that obfuscates a `main` package and executes it immediately, without leaving a permanent binary on disk. It is most useful for quickly verifying that a program behaves correctly under obfuscation — for example, checking that no runtime reflection, type assertions, or string comparisons break when identifiers become hashes.
+
+## Synopsis
+
+```
+garble [garble flags] run [build flags] [gofile...] [arguments]
+```
+
+Garble flags must appear **before** the `run` command. Build flags, source files or packages, and any program arguments follow after it, matching the syntax of `go run`.
+
+```bash
+# Run a single file
+garble run main.go
+
+# Run a package directory
+garble run ./cmd/myapp
+
+# Pass arguments to the program
+garble run ./cmd/myapp --config=config.json
+```
+
+## Use case
+
+`garble run` is a development convenience tool for spot-checking a program under obfuscation. Common reasons to use it:
+
+- Confirming that a `main` package starts up and exits cleanly after obfuscation.
+- Catching runtime panics caused by reflection-dependent code that breaks when type names become hashes.
+- Quickly iterating on obfuscation-related issues without adding a separate build step.
+
+For anything beyond simple checks — such as benchmarking, profiling, or running a long-lived service — build a binary with `garble build` and run it directly.
+
+<Note>
+  `garble run` builds a temporary binary each time it is invoked. It does not produce a reusable artifact. Do not use `garble run` in production deployment scripts; use `garble build` to produce the binary you actually ship.
+</Note>
+
+## Examples
+
+**Run a single Go file:**
+
+```bash
+garble run main.go
+```
+
+**Run an entire package:**
+
+```bash
+garble run ./cmd/myapp
+```
+
+**Run with literal obfuscation enabled:**
+
+```bash
+garble -literals run ./cmd/myapp
+```
+
+**Pass arguments to the program:**
+
+```bash
+garble run ./cmd/myapp --port=8080 --debug
+```
+
+**Run with build tags:**
+
+```bash
+garble run -tags=purego ./cmd/myapp
+```
+
+**Run with a fixed seed (to match a specific build for debugging):**
+
+```bash
+garble -seed=o9WDTZ4CN4w run ./cmd/myapp
+```

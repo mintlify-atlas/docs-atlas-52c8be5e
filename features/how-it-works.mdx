@@ -1,0 +1,100 @@
+---
+title: "How garble obfuscates Go binaries"
+description: "Garble wraps the Go toolchain via -toolexec to intercept every compiler and linker invocation, applying four layers of obfuscation to each package."
+---
+
+Garble does not modify your source files. Instead, it inserts itself into the Go build pipeline by passing `-toolexec=garble` to `go build`. Every time the Go toolchain calls the compiler (`compile`), assembler (`asm`), or linker (`link`), garble intercepts that invocation, transforms the inputs, and then calls the real tool with the modified arguments.
+
+This design means garble is tightly coupled to `cmd/go`. It gets all the benefits of Go's module system, build tags, cross-compilation, and—critically—the build cache.
+
+## The -toolexec mechanism
+
+When you run `garble build ./main`, the actual execution chain looks like this:
+
+```
+garble build ./main
+  ↳ go build -toolexec=garble ./main
+      ↳ garble …/compile -p project.com/library library.go
+          ↳ …/compile ...
+      ↳ garble …/link -o main.exe
+          ↳ …/link ...
+```
+
+Garble registers itself for three tools:
+
+| Tool | Purpose |
+|------|---------|
+| `compile` | Transforms Go source ASTs before compilation |
+| `asm` | Rewrites assembly files, replacing names and obfuscating import paths |
+| `link` | Injects obfuscated `-X` linker variables and strips build metadata |
+
+Any other tool invocation (such as `cgo` or `pack`) is passed through untouched.
+
+## One package at a time
+
+Go compiles one package at a time, and garble mirrors this exactly. Each `garble toolexec compile` invocation handles exactly one package. This is what allows garble to fully support Go's build cache: if a package has not changed since the last build, garble's obfuscated output for it is already cached and reused without re-obfuscating.
+
+<Note>
+The first `garble build` call can be slow, as every package needs to be obfuscated for the first time. Subsequent builds that only touch modified packages will be much faster. Garble also maintains its own cache (defaulting to `~/.cache/garble`, configurable via `GARBLE_CACHE`) separate from Go's `GOCACHE`.
+</Note>
+
+## Four layers of default obfuscation
+
+Every garble build applies four transformations by default, without any extra flags.
+
+<Steps>
+  <Step title="Identifier replacement">
+    Function names, type names, variable names, and struct field names are replaced with short base64-encoded hashes derived from a SHA-256 of the package's action ID and the identifier's original name. Hashes are between 6 and 12 characters long to balance collision resistance and binary size. Exported identifiers keep their case (uppercase stays uppercase) so the resulting binary remains internally consistent.
+  </Step>
+
+  <Step title="Import path replacement">
+    Package import paths such as `github.com/my/project/internal/auth` are replaced with their hashed equivalents. The hash is derived the same way as identifier names, using the package's action ID as a salt. The obfuscated package name and its import path are always consistent with each other.
+  </Step>
+
+  <Step title="Position information obfuscation">
+    Go embeds file names and line numbers in the binary for stack traces and debugging. Garble inserts `//line` directives that replace real filenames with short hashes of those filenames. The line numbers within a hashed file are preserved (so `garble reverse` can recover them) but the filename itself is unrecognizable.
+  </Step>
+
+  <Step title="Build and debug info removal">
+    At link time, garble appends `-w` and `-s` to the linker flags, stripping DWARF debug information and the symbol table. It also replaces `runtime.buildVersion` with `"unknown"` and clears the build ID, removing the Go version, module path, and VCS metadata that would otherwise be embedded in the binary.
+  </Step>
+</Steps>
+
+## What is NOT obfuscated by default
+
+<AccordionGroup>
+  <Accordion title="Exported methods">
+    Exported methods on types are never renamed, because any exported method might satisfy an interface defined in another package—including packages garble cannot see. Renaming such a method would break interface satisfaction at runtime. This is a known limitation tracked in [issue #3](https://github.com/burrowers/garble/issues/3).
+  </Accordion>
+
+  <Accordion title="Packages excluded by GOGARBLE">
+    The `GOGARBLE` environment variable accepts a comma-separated list of glob patterns (the same format as `GOPRIVATE`). Only packages whose import paths match a pattern are obfuscated. By default, `GOGARBLE=*` matches everything. Set it to a narrower value to skip third-party dependencies or generated code you do not need to protect.
+
+    ```bash
+    GOGARBLE=github.com/myorg/* garble build ./cmd/myapp
+    ```
+  </Accordion>
+
+  <Accordion title="Special runtime identifiers">
+    A small number of identifiers are exempted because the Go toolchain or runtime detects them by name. Examples include `embed.FS` (used by the compiler for `//go:embed` directives), `reflect.Method`, and `reflect.MethodByName` (used by the linker's dead-code elimination logic), and atomic alignment types. Obfuscating these would silently break the resulting binary.
+  </Accordion>
+</AccordionGroup>
+
+## Reflection and SSA analysis
+
+Go programs that use the `reflect` package inspect type and method names at runtime. If garble renamed those, any code calling `reflect.TypeOf(x).Name()` would see the hash instead of the original name, and `json.Marshal` or similar packages relying on reflection would produce incorrect output.
+
+To handle this safely, garble builds an SSA (Static Single Assignment) representation of the package using `golang.org/x/tools/go/ssa`. It walks the SSA to find every value that flows into a `reflect` call, then marks the type of that value as "reflected." Reflected types—and their methods and fields—are excluded from obfuscation.
+
+<Tip>
+If a type is only used with reflection in one package, garble is conservative and skips obfuscating it in all packages. This avoids subtle bugs where two separately compiled packages disagree on a type's name.
+</Tip>
+
+## The linker patch
+
+The standard Go linker embeds several pieces of information that would reveal version and structure details even after stripping. Garble patches Go's own linker source code before invoking it:
+
+- **`funcInfo.entryoff` obfuscation**: Function entry offsets in `pclntab` (the PC-to-line-number table) are XOR-masked with a per-build key (`entryOffKey`), derived from the runtime package's action ID or the user-provided `-seed`. This prevents tools from trivially mapping raw addresses back to function boundaries.
+- **`pclntab` magic number randomization**: The `pclntab` section starts with a fixed magic number that tools like `strings` or `readelf` use to locate and parse the table. Garble replaces this with a randomized value (`magicValue`), also derived from the seed, so standard parsers cannot find the section.
+
+The patched linker is built once and cached. Garble requires `git` to apply the patch; this requirement will be lifted once the underlying diffing library supports non-strict patches.

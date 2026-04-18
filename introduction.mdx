@@ -1,0 +1,58 @@
+---
+title: "Garble: Go binary obfuscation explained"
+description: "Garble obfuscates Go builds by wrapping the Go toolchain, replacing identifiers and metadata with hashes to harden binaries against reverse engineering."
+---
+
+Garble is a Go build obfuscation tool that wraps `cmd/go` to produce binaries that work correctly but expose as little source information as possible. You use it by replacing `go build` with `garble build` — no changes to your source code required. The result is a binary where function names, type names, package paths, file positions, and optionally string literals have all been replaced with short base64 hashes, making static and dynamic analysis significantly harder.
+
+## Why Go binaries leak source information
+
+Go is a compiled language, so it might seem like source details would disappear at build time. In practice, the Go runtime needs a substantial amount of metadata to operate correctly even in production binaries:
+
+- **The panic handler** prints full stack traces with original function names and file positions. These survive even when debug symbols are stripped.
+- **Reflection** (`reflect`, `encoding/json`, `encoding/xml`, and similar packages) requires exported type and field names at runtime to function correctly.
+- **Debug and profiling information** embeds package paths and symbol names that tools like `pprof` rely on.
+- **Build metadata** — accessible via `runtime.Version()` and `runtime/debug.ReadBuildInfo()` — encodes the Go version, module path, and build settings into every binary.
+
+Stripping the binary with `-ldflags=-s -w` removes DWARF debug sections, but it does not remove the names the runtime itself depends on. A garble build removes or replaces that information at the compiler and linker level.
+
+## Design goals
+
+Garble is designed around three principles:
+
+- **Coupled with `cmd/go`**: Garble works by passing `-toolexec=garble` to the Go toolchain. This means it inherits full module support, build caching, cross-compilation, and build tags without reimplementing them.
+- **Deterministic and reproducible**: Given the same source code, Go version, and garble version, a garble build always produces the same output. This makes build caching effective and enables `garble reverse` to reliably de-obfuscate stack traces.
+- **Reversible given the original source**: Obfuscated panic output and stack traces can be translated back to readable names using `garble reverse`, as long as you have access to the original source and the garble binary used to build it.
+
+## Obfuscation mechanisms
+
+Garble applies four categories of transformation to every build:
+
+### Identifier and package path replacement
+
+All function names, type names, variable names, and package import paths are replaced with short base64 hashes derived from the build inputs. This applies to the packages being built; the Go standard library is also processed when it is included in the build.
+
+### Position information replacement
+
+Source file names and line numbers embedded in the binary — used by the panic handler to print stack traces — are replaced with hashed filenames. The structure of the trace is preserved, which is what makes `garble reverse` possible, but the raw output reveals nothing about your source layout.
+
+### Build, module, and debug information removal
+
+Garble strips all information that `runtime.Version()`, `runtime/debug.ReadBuildInfo()`, and DWARF sections would normally expose. This includes the Go version string, module path, build settings, and VCS metadata.
+
+### Literal obfuscation (opt-in with `-literals`)
+
+When you pass the `-literals` flag, string and numeric literals in your source are replaced with runtime expressions that evaluate to the same values. This prevents a simple `strings` scan of the binary from recovering sensitive constants. Because this transformation can slow down compilation and add runtime overhead, it is opt-in.
+
+<Note>
+  Literals used in `const` declarations cannot be obfuscated because they are resolved entirely at compile time.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Install garble" icon="download" href="/installation">
+    Install garble with a single `go install` command and verify your setup
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build your first obfuscated binary and verify the results in under five minutes
+  </Card>
+</CardGroup>

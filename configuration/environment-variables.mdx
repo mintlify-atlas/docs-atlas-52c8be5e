@@ -1,0 +1,58 @@
+---
+title: "Environment variables for garble"
+description: "Garble reads GOGARBLE, GARBLE_CACHE, and GARBLE_EXPERIMENTAL_CONTROLFLOW. Standard Go env vars like GOOS, GOARCH, and GOTOOLCHAIN also apply."
+---
+
+Garble's behavior can be controlled through a set of environment variables in addition to its command-line flags. Some are garble-specific, while others are standard Go environment variables that garble reads via `go env`. Understanding these variables is useful when integrating garble into CI pipelines, cross-compilation workflows, or custom build scripts.
+
+## Garble-specific variables
+
+<ParamField path="GOGARBLE" type="string" default="*">
+  A comma-separated list of glob patterns matching package path prefixes to obfuscate. Packages whose import paths match any pattern are obfuscated; all others are compiled normally. The format is identical to `GOPRIVATE`; see `go help private` for the glob syntax.
+
+  The default value `*` obfuscates all packages being built, including standard library packages. Set this to a narrower pattern when third-party packages use reflection-heavy code that breaks under obfuscation.
+
+  See [Controlling scope with GOGARBLE](/configuration/gogarble) for full details and examples.
+</ParamField>
+
+<ParamField path="GARBLE_CACHE" type="string" default="~/.cache/garble">
+  The directory garble uses for its own build cache, analogous to Go's `GOCACHE`. Must be an absolute path when set. Garble creates the directory if it does not exist and trims stale entries after each build.
+
+  If unset, garble defaults to a `garble` subdirectory inside the platform's user cache directory (e.g., `~/.cache/garble` on Linux and macOS).
+</ParamField>
+
+<ParamField path="GARBLE_EXPERIMENTAL_CONTROLFLOW" type="string" default="">
+  Set to `1` to enable experimental control flow obfuscation. This feature is not yet stable and may produce incorrect output or fail to build in some cases. See [CONTROLFLOW.md](https://github.com/burrowers/garble/blob/master/docs/CONTROLFLOW.md) for details.
+</ParamField>
+
+<ParamField path="GARBLE_SHARED" type="string" default="">
+  An internal variable that garble sets to a temporary directory used to share state (such as listed packages and flag values) between the top-level garble process and each toolexec subprocess. Do not set this variable manually; garble manages it for the duration of a build and removes the directory when the build completes.
+</ParamField>
+
+## Relevant Go environment variables
+
+Garble reads these standard Go variables via `go env` at the start of every build. They affect which toolchain is used, what platform is targeted, and how garble locates its dependencies.
+
+<ParamField path="GOOS" type="string">
+  The target operating system for the build (e.g., `linux`, `darwin`, `windows`). Changing `GOOS` changes the obfuscation output because build parameters are an input to garble's deterministic hashing.
+</ParamField>
+
+<ParamField path="GOARCH" type="string">
+  The target CPU architecture (e.g., `amd64`, `arm64`). Like `GOOS`, changes to `GOARCH` affect obfuscation output.
+</ParamField>
+
+<ParamField path="GOTOOLCHAIN" type="string">
+  Controls which Go toolchain version is used. Garble picks up the active toolchain version from `go env GOVERSION` and enforces a minimum supported version. Use this variable to switch between installed Go versions.
+</ParamField>
+
+<ParamField path="GOROOT" type="string">
+  The root of the Go installation. Garble resolves symlinks in `GOROOT` to support Go version managers that switch versions via symlinks. Garble also uses `GOROOT` to locate and patch the Go linker.
+</ParamField>
+
+<ParamField path="GOMOD" type="string">
+  The path to the current module's `go.mod` file, as reported by `go env`. Garble uses this to locate the module root and determine which packages belong to the current module.
+</ParamField>
+
+<Warning>
+  `GOPRIVATE` was previously used to control which packages garble obfuscated, but it has been deprecated in favor of `GOGARBLE` since v0.5.0 and is now ignored by garble. Set `GOGARBLE` instead.
+</Warning>

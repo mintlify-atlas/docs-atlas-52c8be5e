@@ -1,0 +1,88 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Garble",
+  "projectDescription": "A Go build obfuscator that wraps the Go toolchain to replace identifiers, package paths, and debug information with hashed values, making binaries resistant to reverse engineering.",
+  "theme": "aspen",
+  "primaryColor": "#73dff6",
+  "lightColor": "#37454c",
+  "darkColor": "#cfbdb2",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Commands",
+            "pages": [
+              "commands/build",
+              "commands/test",
+              "commands/run",
+              "commands/reverse"
+            ]
+          },
+          {
+            "group": "Obfuscation Features",
+            "pages": [
+              "features/how-it-works",
+              "features/literal-obfuscation",
+              "features/tiny-mode",
+              "features/control-flow",
+              "features/determinism-seeds"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/flags",
+              "configuration/environment-variables",
+              "configuration/gogarble"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/use-cases",
+              "guides/caveats",
+              "guides/troubleshooting",
+              "guides/contributing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Identifier and package path obfuscation using base64 hashes",
+    "Literal string obfuscation with -literals flag",
+    "Tiny mode for smaller binaries with -tiny flag",
+    "Experimental control flow obfuscation",
+    "Deterministic and reproducible builds with optional custom seeds",
+    "Reversible obfuscation to de-obfuscate stack traces with garble reverse",
+    "Full Go module and build cache support",
+    "Drop-in replacement for go build, go test, and go run"
+  ],
+  "publicApiSurface": [
+    "garble build [build flags] [packages]",
+    "garble test [build and test flags] [packages]",
+    "garble run [build flags] [gofile] [arguments]",
+    "garble reverse [build flags] package [files]",
+    "garble version",
+    "-literals flag: obfuscate string and other literals",
+    "-tiny flag: optimize for binary size",
+    "-seed flag: provide custom obfuscation seed",
+    "-debug flag: print debug logs",
+    "-debugdir flag: write obfuscated source trees to a directory",
+    "GOGARBLE env: comma-separated glob patterns for packages to obfuscate",
+    "GARBLE_CACHE env: custom cache directory",
+    "GARBLE_EXPERIMENTAL_CONTROLFLOW env: enable experimental control flow obfuscation",
+    "//garble:controlflow directive: per-function control flow obfuscation"
+  ]
+}

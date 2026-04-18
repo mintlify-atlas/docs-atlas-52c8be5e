@@ -1,0 +1,92 @@
+---
+title: "Install garble"
+description: "Install the garble Go obfuscator with go install. Requires Go 1.26 or later and git in PATH. Learn how to verify your setup and configure GARBLE_CACHE."
+---
+
+Garble is a single binary that wraps the Go toolchain. You install it with `go install`, the same way you install any other Go tool. Once installed, you use it exactly like the `go` command — just swap `go build` for `garble build`.
+
+## Prerequisites
+
+Before installing garble, make sure your environment meets these requirements:
+
+- **Go 1.26 or later.** Garble requires features available only in recent Go releases. You can check your version with `go version`.
+- **`git` in your `PATH`.** Garble patches the Go linker using `git apply`. Without `git`, the linker patch step will fail.
+
+<Warning>
+  Garble currently supports Go 1.26.x. If your toolchain is Go 1.27 or later, garble will refuse to build until a compatible version of garble is released.
+</Warning>
+
+## Installation steps
+
+<Steps>
+  <Step title="Install garble">
+    Run the following command to install the latest released version:
+
+    ```bash
+    go install mvdan.cc/garble@latest
+    ```
+
+    To install the latest unreleased code from the `master` branch instead:
+
+    ```bash
+    go install mvdan.cc/garble@master
+    ```
+  </Step>
+
+  <Step title="Verify the installation">
+    Confirm garble is on your `PATH` and check its version:
+
+    ```bash
+    garble version
+    ```
+
+    You should see output like:
+
+    ```
+    mvdan.cc/garble v0.x.y
+
+    Build settings:
+            vcs.revision abc1234...
+               vcs.time 2025-01-01T00:00:00Z
+           vcs.modified false
+    ```
+
+    If the command is not found, make sure `$(go env GOPATH)/bin` is in your `PATH`.
+  </Step>
+
+  <Step title="Build your first obfuscated binary">
+    Replace `go build` with `garble build` to confirm everything works end to end:
+
+    ```bash
+    garble build ./...
+    ```
+
+    See the [quickstart](/quickstart) for a full walkthrough.
+  </Step>
+</Steps>
+
+## Switching Go versions
+
+Garble uses whichever `go` binary is on your `PATH`. To use a different Go version without permanently changing your environment, set `GOTOOLCHAIN`:
+
+```bash
+GOTOOLCHAIN=go1.26.2 garble build ./cmd/myapp
+```
+
+You can also set `GOTOOLCHAIN` permanently in your shell profile or in a `go.env` file. See the [Go toolchain documentation](https://go.dev/doc/toolchain) for details.
+
+<Note>
+  The Go version used to build the garble binary must be greater than or equal to the Go version of the toolchain it runs against. If you upgrade your Go toolchain, rebuild garble with `go install mvdan.cc/garble@latest`.
+</Note>
+
+## Garble's build cache
+
+Garble maintains its own cache to avoid re-obfuscating packages that haven't changed, similar to Go's own `GOCACHE`. By default the cache lives at `~/.cache/garble` on Linux and macOS, and in the equivalent user cache directory on Windows.
+
+To store the cache elsewhere, set the `GARBLE_CACHE` environment variable to an absolute path:
+
+```bash
+export GARBLE_CACHE=/data/garble-cache
+```
+
+You can inspect the current cache directory by checking the environment variable or looking at the default location for your operating system.

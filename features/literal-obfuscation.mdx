@@ -1,0 +1,120 @@
+---
+title: "Literal obfuscation with -literals"
+description: "The -literals flag replaces string and numeric literals with runtime expressions, preventing static analysis from extracting hardcoded values from your binary."
+---
+
+By default, garble obfuscates identifiers and import paths, but string and numeric literals are left as-is in the compiled output. A tool like `strings` or a hex editor can still extract plaintext values from the binary. The `-literals` flag closes this gap by transforming literal values into expressions that only evaluate to their original value at runtime.
+
+This feature is opt-in because it adds runtime overhead and can increase binary size. Use it when the contents of string constants—not just the names of things—are sensitive.
+
+## How to enable
+
+```bash
+garble -literals build ./...
+```
+
+The flag applies to all packages matched by `GOGARBLE`. It can be combined with other flags:
+
+```bash
+garble -literals -tiny build ./cmd/myapp
+```
+
+## What it does
+
+When `-literals` is active, garble rewrites literal values in the syntax tree before compilation. A string that would appear verbatim in the `.rodata` section of the binary is replaced with a sequence of operations—XOR masks, byte shuffles, arithmetic—that reconstruct the original value at the point of use.
+
+<CodeGroup>
+
+```go Before obfuscation
+package main
+
+func main() {
+    token := "sk-prod-abc123xyz"
+    _ = token
+}
+```
+
+```go After obfuscation (conceptual)
+package main
+
+func main() {
+    // The literal is gone; a runtime expression takes its place.
+    token := string([]byte{
+        0x73 ^ 0x1f, 0x6b ^ 0x07, /* ... */
+    })
+    _ = token
+}
+```
+
+</CodeGroup>
+
+The exact transformation varies by string length and the obfuscator selected for that literal. The result is functionally identical but cannot be extracted by static analysis tools.
+
+## What also gets obfuscated
+
+**Linker `-X` injected strings**: Variables set via `-ldflags=-X pkg.VarName=value` are also obfuscated when `-literals` is active. The injected string value is transformed the same way as source literals.
+
+```bash
+garble -literals build -ldflags="-X main.APIKey=sk-prod-abc123" ./cmd/myapp
+```
+
+## What cannot be obfuscated
+
+<Warning>
+Literals used in `const` declarations cannot be obfuscated. Constants are resolved entirely at compile time and folded into the code as immediate values; there is no expression to replace them with. This includes `iota` expressions and any value derived from a constant.
+
+```go
+const apiVersion = "v2" // cannot be obfuscated with -literals
+var endpoint = "https://api.example.com" // can be obfuscated
+```
+</Warning>
+
+## The obfuscators
+
+Garble uses different algorithms depending on string characteristics.
+
+<AccordionGroup>
+  <Accordion title="Shuffle obfuscator (normal-size strings)">
+    The shuffle obfuscator splits the string into chunks, applies per-chunk XOR masks, and records a shuffle order. At runtime, the chunks are XOR-decoded and reassembled in the correct order. This provides good obfuscation strength for typical strings but has O(n log n) code-size growth with string length, making it unsuitable for very large strings.
+  </Accordion>
+
+  <Accordion title="Simple obfuscator (large strings)">
+    Added in v0.10.0, the simple obfuscator processes bytes in linear time with a rolling XOR key. It is automatically selected for strings that would otherwise cause the shuffle obfuscator to produce excessively large code. The trade-off is slightly weaker obfuscation, but for large data blobs this is the appropriate choice.
+  </Accordion>
+</AccordionGroup>
+
+## Performance and size impact
+
+`-literals` is opt-in because it has measurable costs:
+
+- **Runtime overhead**: Each obfuscated literal incurs a small allocation and decoding cost at the point of first use. For hot paths with many string literals, this can add up.
+- **Binary size**: The decoding expressions add code to the binary. As of v0.9.0, garble reduced the overhead by approximately 20% through more efficient encoding schemes.
+
+<Tip>
+Profile before assuming `-literals` is too slow. In most applications, string literals appear in initialization paths or error messages—not tight loops—and the overhead is negligible.
+</Tip>
+
+## Security caveat
+
+<Warning>
+Literal obfuscation is not encryption. Given sufficient time and effort, the transformations can be reversed. The obfuscated expressions must execute on the same machine that runs the binary, meaning the decoding logic is embedded alongside the encoded data. A determined analyst with a debugger can recover the original values. See [issue #984](https://github.com/burrowers/garble/issues/984) for ongoing discussion.
+
+Use `-literals` to raise the cost of static analysis, not as a substitute for proper secret management. Never embed production credentials in a binary if there is any alternative.
+</Warning>
+
+## When to use -literals
+
+<CardGroup cols={2}>
+  <Card title="Sensitive embedded paths" icon="folder">
+    File paths, registry keys, or URL patterns that reveal internal infrastructure details when read from the binary with `strings`.
+  </Card>
+  <Card title="Error messages and prompts" icon="message-square">
+    User-facing strings that, when read in bulk, describe the internal logic of your application to a reverse engineer.
+  </Card>
+  <Card title="Protocol markers" icon="radio">
+    Magic bytes, protocol version strings, or handshake tokens that an analyst would search for to identify your application's network traffic.
+  </Card>
+  <Card title="License or feature checks" icon="shield">
+    String values used in license validation logic that, if found, make it easy to patch out the check.
+  </Card>
+</CardGroup>

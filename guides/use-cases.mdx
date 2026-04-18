@@ -1,0 +1,85 @@
+---
+title: "When to use garble"
+description: "Common use cases for garble: protecting proprietary Go binaries, reducing binary size with -tiny, and working around false-positive antivirus detections."
+---
+
+Go is a compiled language, but compiled Go binaries retain a surprising amount of information about the original source code. Even with debug information and symbol tables stripped, names and position data remain for the sake of stack traces, reflection, and debugging. Garble addresses this by wrapping the Go toolchain to produce binaries that function identically but expose as little source information as possible.
+
+The use cases below are independent—you may have one reason or several.
+
+<CardGroup cols={2}>
+  <Card title="Protecting proprietary binaries" icon="lock">
+    Ship Go binaries to end users without exposing internal structure, names, or logic. Garble replaces identifiers and package paths with short base64 hashes, making reverse engineering significantly harder.
+  </Card>
+  <Card title="Sharing obfuscated source code" icon="code">
+    Go libraries cannot be imported in binary form and plugins have known limitations. Sharing obfuscated source is a practical alternative for distributing proprietary library code.
+  </Card>
+  <Card title="Reducing binary size" icon="minimize-2">
+    The `-tiny` flag removes approximately 15% of binary size by stripping position information and runtime debug output—similar to Android's shrink-and-obfuscate practice.
+  </Card>
+  <Card title="Avoiding antivirus false positives" icon="shield">
+    Some Go binaries are incorrectly flagged as malware by antivirus engines. Obfuscation alters the binary's structure enough to avoid these false positives.
+  </Card>
+</CardGroup>
+
+## Protecting proprietary binaries
+
+If your Go binary is distributed to end users and its source is private or requires a purchase, obfuscation discourages reverse engineering. By default, garble obfuscates all packages being built:
+
+```bash
+garble build ./...
+```
+
+To obfuscate only specific packages, set `GOGARBLE` to a comma-separated list of glob patterns matching package path prefixes (the same format as `GOPRIVATE`):
+
+```bash
+GOGARBLE=your.company/private/... garble build ./...
+```
+
+Garble is deterministic: the same source, Go version, garble version, and build parameters always produce the same obfuscated output. This means builds are cacheable and `garble reverse` can de-obfuscate stack traces when you hold the original source.
+
+## Sharing obfuscated source code
+
+Go libraries cannot be distributed in binary form for import, and [Go plugins have known limitations](https://github.com/golang/go/issues/19282). If you need to share a proprietary Go library, sharing the obfuscated source is an option. See [#369](https://github.com/burrowers/garble/issues/369) for background on this use case.
+
+Garble obfuscates names, package paths, and position information, so consumers of the obfuscated source see hashed identifiers rather than your internal naming conventions.
+
+## Smaller binaries with `-tiny`
+
+The `-tiny` flag enables a more aggressive stripping mode. In addition to normal obfuscation:
+
+- Position information is removed entirely rather than obfuscated
+- Runtime code that prints panics, fatal errors, and trace/debug output is removed
+- Many symbol names are omitted from binary sections at link time
+
+The result is binaries approximately 15% smaller, similar to the [shrinking and obfuscation practice common in Android development](https://developer.android.com/build/shrink-code#obfuscate).
+
+```bash
+garble -tiny build ./...
+```
+
+<Warning>
+With `-tiny`, panics exit the program silently—no stack trace is printed. The panic can still be caught with `recover`, but `garble reverse` is generally not useful in this mode. Avoid `-tiny` in development builds.
+</Warning>
+
+## Avoiding antivirus false positives
+
+Some antivirus engines incorrectly flag Go binaries as malware, often due to binary signatures common to all Go executables. Garble's obfuscation alters names, package paths, and position tables enough that the resulting binary no longer matches those signatures.
+
+This has helped open source developers ship legitimate Go programs without triggering false alarms on end-user machines. No special flags are required—a standard `garble build` is sufficient.
+
+## Rotating seeds to obscure version changes
+
+By default, garble derives its obfuscation from the build inputs: the garble version, Go version, package source, and build parameters. An observer comparing two releases can infer when these inputs changed by examining how the standard library's obfuscation patterns shift between builds.
+
+Rotating the seed across releases prevents this analysis:
+
+```bash
+garble -seed=random build ./...
+```
+
+Using `-seed=random` generates a fresh seed for every build, making it impossible to correlate two builds' stdlib obfuscation patterns even when the underlying code is unchanged.
+
+<Note>
+If you use a custom `-seed` value, keep a record of it. Without the original seed, `garble reverse` cannot de-obfuscate stack traces from that build.
+</Note>

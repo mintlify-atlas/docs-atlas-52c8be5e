@@ -1,0 +1,175 @@
+---
+title: "garble build — obfuscated Go builds"
+description: "garble build wraps go build with obfuscation. Accepts all standard go build flags plus garble-specific flags like -literals, -tiny, and -seed."
+---
+
+`garble build` is a direct replacement for `go build`. It accepts the same package patterns and build flags, but produces binaries with function names, type names, package import paths, and source file positions replaced by short base64 hashes. Drop it into any existing build script by swapping `go build` for `garble build`.
+
+## Synopsis
+
+```
+garble [garble flags] build [go build flags] [packages]
+```
+
+Garble flags must come **before** the command name. Go build flags and package patterns come after it, in the same positions they would occupy in a plain `go build` invocation.
+
+```bash
+# Build a single package
+garble build ./cmd/myapp
+
+# Garble flags before the command, Go flags after
+garble -literals build -tags=purego ./cmd/myapp
+```
+
+## How it works
+
+`garble build` runs `go build -toolexec=garble` internally. The `-toolexec` mechanism causes the Go toolchain to invoke garble as a wrapper around the compiler and linker for each package. Garble then:
+
+1. Parses and type-checks the original source to collect all identifier names.
+2. Computes a deterministic hash for each name, derived from the package's build action ID and garble's own binary content ID.
+3. Rewrites the source in memory, replacing identifiers and positions with their hashes.
+4. Passes the rewritten source to the real compiler.
+5. Patches the linker to strip additional metadata from the final binary.
+
+Because garble piggybacks on Go's build cache, only packages that have changed since the last build are re-obfuscated. The first build on a cold cache takes roughly twice as long as `go build`; subsequent incremental builds are much faster.
+
+## Garble flags
+
+These flags control garble's behaviour and must appear before the `build` command.
+
+<ParamField path="-literals" type="boolean" default="false">
+  Obfuscate string and numeric literals by replacing them with runtime expressions that evaluate to the same values. String values injected via `-ldflags=-X` are also replaced. Useful when you want to prevent a simple `strings` scan from revealing constants such as tokens, URLs, or messages.
+
+  Literals in `const` declarations cannot be obfuscated because they are resolved entirely at compile time.
+</ParamField>
+
+<ParamField path="-tiny" type="boolean" default="false">
+  Optimize for binary size. Strips position information entirely instead of obfuscating it, removes runtime code that prints panics and fatal errors, and omits many symbol names from linker sections. Reduces binary size by approximately 15%.
+
+  With this flag, panics exit silently with no stack trace printed. `garble reverse` is generally not useful on binaries built with `-tiny`.
+</ParamField>
+
+<ParamField path="-seed" type="string" default="">
+  Provide a base64-encoded seed to use as the root of garble's obfuscation randomness. Accepts a raw base64 string (at least 8 bytes) or the special value `random` to generate a fresh seed for each build.
+
+  When `-seed=random` is used, garble prints the chosen seed to stderr so you can reproduce the build later. If a custom seed is lost, `garble reverse` will not work for binaries produced with it.
+
+  ```bash
+  garble -seed=o9WDTZ4CN4w build ./cmd/myapp
+  garble -seed=random build ./cmd/myapp
+  ```
+</ParamField>
+
+<ParamField path="-debug" type="boolean" default="false">
+  Print debug logs to stderr during the build. Duplicate log lines are suppressed. Intended for diagnosing garble itself, not for production use.
+</ParamField>
+
+<ParamField path="-debugdir" type="string" default="">
+  Write the original and obfuscated source trees to the specified directory. Useful for inspecting exactly what garble transforms. The directory must either be empty or have been created by a previous garble run (garble leaves a sentinel file so it can safely remove and recreate it).
+
+  When `-debugdir` is set, garble forces a full rebuild (`-a`) on the first run to populate the cache entries.
+
+  ```bash
+  garble -debugdir=./out build ./cmd/myapp
+  ```
+</ParamField>
+
+## Forwarded Go build flags
+
+`garble build` forwards the following standard `go build` flags to the underlying `go build` invocation. They work exactly as documented in `go help build`.
+
+| Flag | Description |
+|------|-------------|
+| `-buildmode` | Build mode (e.g., `exe`, `c-shared`, `pie`) |
+| `-ldflags` | Flags to pass to the linker |
+| `-tags` | Build constraint tags |
+| `-race` | Enable data race detection |
+| `-cover` | Enable code coverage instrumentation |
+| `-covermode` | Coverage counting mode |
+| `-coverpkg` | Packages to apply coverage analysis to |
+| `-gcflags` | Flags to pass to each compiler invocation |
+| `-asmflags` | Flags to pass to each assembler invocation |
+| `-gccgoflags` | Flags to pass to each gccgo compiler/linker invocation |
+| `-compiler` | Compiler to use (`gc` or `gccgo`) |
+| `-mod` | Module download mode |
+| `-modfile` | Read alternate `go.mod` file |
+| `-modcacherw` | Leave new module cache directories read-write |
+| `-overlay` | Read a JSON file describing a replacement file tree |
+| `-pgo` | Profile-guided optimization profile file |
+| `-pkgdir` | Install and load all packages from this directory |
+| `-installsuffix` | Suffix for the package installation directory |
+| `-linkshared` | Link against shared libraries previously created with `-buildmode=shared` |
+| `-asan` | Enable address sanitizer |
+| `-msan` | Enable memory sanitizer |
+| `-C` | Change to given directory before running the command |
+| `-p` | Number of programs to run in parallel |
+| `-work` | Print temporary work directory and do not delete it |
+| `-workfile` | Use given `go.work` file |
+
+## Flags that garble does not forward
+
+Some flags are intentionally not forwarded or are overridden by garble:
+
+| Flag | Reason |
+|------|--------|
+| `-trimpath` | Garble always sets this itself to strip host paths from the binary. |
+| `-toolexec` | Garble sets this to itself. Passing it again would break the toolexec chain. |
+| `-buildvcs` | Garble always disables VCS stamping because VCS metadata is considered identifying information. |
+| `-a` | Garble manages forced rebuilds internally (e.g., when `-debugdir` is first used). |
+| `-n` | Not forwarded to nested `go` calls. |
+| `-x` | Not forwarded to nested `go` calls. |
+| `-v` | Not forwarded to nested `go` calls. |
+
+<Warning>
+  Do not run `go build -toolexec=garble` directly. Garble detects this pattern and returns an error. Always use `garble build` instead.
+</Warning>
+
+## Examples
+
+**Basic build:**
+
+```bash
+garble build ./cmd/myapp
+```
+
+**Build all packages in the module:**
+
+```bash
+garble build ./...
+```
+
+**With literal obfuscation:**
+
+```bash
+garble -literals build ./cmd/myapp
+```
+
+**With linker flags (e.g., to set a version string):**
+
+```bash
+garble -literals build -ldflags="-X main.version=1.2.3" ./cmd/myapp
+```
+
+**With build tags:**
+
+```bash
+garble build -tags=purego,netgo ./cmd/myapp
+```
+
+**Cross-compilation:**
+
+```bash
+GOOS=linux GOARCH=amd64 garble build ./cmd/myapp
+```
+
+**Reproducible build with a fixed seed:**
+
+```bash
+garble -seed=o9WDTZ4CN4w build ./cmd/myapp
+```
+
+**Inspect obfuscated source output:**
+
+```bash
+garble -debugdir=./obfuscated-src build ./cmd/myapp
+```

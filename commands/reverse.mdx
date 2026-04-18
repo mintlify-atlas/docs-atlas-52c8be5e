@@ -1,0 +1,104 @@
+---
+title: "garble reverse — de-obfuscate stack traces"
+description: "garble reverse de-obfuscates panic stack traces by recomputing the hash-to-name mapping. Must use the same flags and source as the original build."
+---
+
+When an obfuscated binary panics or produces a build error, the output contains hashed function names, hashed package paths, and encoded file positions that are unreadable without context. `garble reverse` translates those hashes back to their original names, given the same source code and flags used during the original build. The result is a stack trace you can read and debug normally.
+
+## Synopsis
+
+```
+garble [garble flags] reverse [build flags] package [files]
+```
+
+- **`package`** — the main package (or any entry point package) that was originally built with garble. This is used to reconstruct the full dependency graph and the hashes garble computed at build time.
+- **`files`** — one or more files containing obfuscated output to reverse. If no files are given, `garble reverse` reads from stdin.
+
+## How it works
+
+`garble reverse` does not store a separate mapping file during the build. Instead, it reconstructs the hash-to-name mapping on demand by re-running `go list` on the specified package with the same build flags, re-parsing the Go source files, and recomputing every hash that garble would have assigned.
+
+For each package in the dependency graph that was obfuscated, it builds replacement pairs for:
+
+- **Package import paths** — each package's import path is hashed with the package's action ID.
+- **Function names** — each `FuncDecl` name is hashed with the package.
+- **Type names** — each `TypeSpec` name is hashed with the package.
+- **Field names** — each struct field name is hashed with the struct type (not just the package), because field names can be promoted across types.
+- **Assembly filenames** — `.s` files have their names hashed; the hash is recomputed here.
+- **Source file positions** — each call site's `file:offset` pair is hashed to produce the obfuscated filename that appears in stack traces. `garble reverse` maps both `obfuscated.go:1` (the typical stack trace form) and `obfuscated.go` (the fallback form used in build errors) back to the original `package/file.go:line`.
+
+Once all replacement pairs are collected, `garble reverse` reads the input line by line and applies every substitution. Output is written to stdout.
+
+## Exit code
+
+`garble reverse` exits with code 1 if it made no replacements in the input. This allows you to detect in scripts whether the input was actually obfuscated output from the expected build.
+
+## Reading from files vs stdin
+
+**From files:**
+
+```bash
+garble reverse ./cmd/myapp panic-output.txt
+```
+
+Multiple files are processed in order; all output goes to stdout.
+
+**From stdin:**
+
+```bash
+./myapp 2>&1 | garble reverse ./cmd/myapp
+```
+
+Reading from stdin is interactive: `garble reverse` processes one line at a time as it arrives, which makes it usable as a live filter.
+
+## Critical: use the same flags as the original build
+
+`garble reverse` must be invoked with flags that exactly match the original `garble build` invocation. The hashes garble computes are deterministic but depend on the flag values, the garble binary version, and the Go toolchain version. Any mismatch will produce wrong or incomplete results.
+
+| Condition | Effect on reversal |
+|-----------|-------------------|
+| Different `-seed` value | Hashes differ; no replacements will match. |
+| Different `-tags` value | Different packages may be compiled; hashes differ. |
+| Different garble version | Binary content ID changes; hashes differ. |
+| Different Go version | Toolchain version changes; hashes differ. |
+| Source code changed since build | Action IDs change; hashes differ. |
+
+<Warning>
+  If you used `-seed=random` during a build and did not record the seed that was printed to stderr, you cannot reverse the output of that build. Always save the seed when using `-seed=random` for builds whose output you may need to debug.
+</Warning>
+
+## Example workflow
+
+**1. Build with garble (and save the seed if using `-seed=random`):**
+
+```bash
+garble -literals build -tags=mytag ./cmd/mycmd
+```
+
+**2. Run the binary and capture any panic output:**
+
+```bash
+./mycmd 2> panic-output.txt
+```
+
+**3. Reverse the stack trace:**
+
+```bash
+garble -literals reverse -tags=mytag ./cmd/mycmd panic-output.txt
+```
+
+The output replaces hashed names and positions with their original source counterparts.
+
+**Live pipeline example (stdin):**
+
+```bash
+./mycmd 2>&1 | garble -literals reverse -tags=mytag ./cmd/mycmd
+```
+
+## Limitations
+
+**`-tiny` mode.** When a binary is built with `-tiny`, position information is stripped entirely rather than obfuscated, and much of the runtime's panic output is removed. There is nothing for `garble reverse` to map back, so it is generally not useful for binaries built with `-tiny`.
+
+**Exported methods.** Garble does not currently obfuscate exported method names because they may be required by interfaces. These names appear unchanged in stack traces and do not need reversal.
+
+**Literals.** `garble reverse` does not reverse obfuscated literal values. The `-literals` flag transforms string and numeric constants at runtime; their values are never recorded as replaceable tokens. Pass `-literals` to `garble reverse` only when it was also used during the build, so that the package listing and hashes match — not because it affects literal values in output.

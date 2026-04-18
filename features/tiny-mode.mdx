@@ -1,0 +1,91 @@
+---
+title: "Tiny mode: smaller binaries with -tiny"
+description: "The -tiny flag removes position information entirely and strips runtime panic output, reducing binary size by about 15% at the cost of debuggability."
+---
+
+Default garble obfuscation keeps position information in the binary—it hashes the filenames so they are unrecognizable, but the data is still there. This is intentional: it allows `garble reverse` to recover human-readable stack traces from obfuscated ones. The `-tiny` flag trades this ability for a significant reduction in binary size by removing position information entirely rather than obfuscating it.
+
+The result is a binary roughly 15% smaller than a standard `garble build` output, comparable to what Android achieves through ProGuard/R8 obfuscation. Whether that trade-off is right depends on your deployment context.
+
+## How to enable
+
+```bash
+garble -tiny build ./cmd/myapp
+```
+
+Combine with `-literals` for both size reduction and literal obfuscation:
+
+```bash
+garble -tiny -literals build ./cmd/myapp
+```
+
+## What -tiny removes
+
+<Steps>
+  <Step title="Position information">
+    Default garble replaces real filenames with hashes in `//line` directives. With `-tiny`, all position information is stripped entirely. No file names, no line numbers. The `pclntab` table is effectively gutted of location data.
+  </Step>
+
+  <Step title="Runtime panic output">
+    Go's runtime contains code paths for printing panic messages, fatal errors, goroutine stack traces, and trace/debug output. With `-tiny`, garble strips these code paths from the `runtime` package during compilation. A panic will still terminate the process, but it will do so silently.
+  </Step>
+
+  <Step title="Symbol names at link time">
+    Many symbol names that survive stripping in a normal build are omitted from binary sections at link time. This reduces the amount of information available to `nm`, `objdump`, or similar tools even after standard `-w -s` stripping.
+  </Step>
+</Steps>
+
+## Behavior differences from a standard garble build
+
+| Behavior | Standard garble | `-tiny` mode |
+|----------|----------------|-------------|
+| File names in traces | Hashed (reversible) | Absent |
+| Line numbers in traces | Present | Absent |
+| Panic messages | Printed (obfuscated) | Silent |
+| Fatal error messages | Printed | Silent |
+| `garble reverse` usefulness | Full | Minimal |
+| `recover()` | Works normally | Works normally |
+| Binary size reduction vs `go build` | ~10% | ~15% |
+
+<Note>
+`recover()` is not affected by `-tiny`. Internal panic handling via `defer`/`recover()` continues to work correctly; the only thing removed is the code that would print a stack trace to stderr before exiting.
+</Note>
+
+## Trade-offs
+
+<Warning>
+With `-tiny`, any unhandled panic causes the program to exit without printing anything. There is no stack trace, no error message, and no indication of what went wrong. Debugging a crash in a `-tiny` binary requires external tooling (system crash logs, `strace`, a debugger attached before the crash) rather than the output of the binary itself.
+
+Do not use `-tiny` for development builds or builds you expect to debug.
+</Warning>
+
+### Cannot combine meaningfully with -debugdir
+
+The `-debugdir` flag writes original and obfuscated source trees to disk for comparison. This is useful for debugging garble's own obfuscation behavior. Since `-tiny` strips all position information, the debug directory output loses its primary value—you cannot correlate obfuscated output back to source lines.
+
+### garble reverse in tiny mode
+
+`garble reverse` de-obfuscates stack traces by mapping hashed filenames and obfuscated identifiers back to their originals. This works because the hashes are deterministic and the mapping can be recomputed. With `-tiny`, there are no hashed filenames to map—there is no data to reverse. Running `garble reverse` on output from a `-tiny` binary will produce little to no useful output.
+
+## Known issues
+
+<Info>
+A bug was fixed in **v0.16.0** where `-tiny` caused `GODEBUG` knobs to be silently ignored. Environment variables like `GODEBUG=gccheckmark=1` or `GODEBUG=http2debug=2` had no effect in tiny-mode binaries built before this fix. If you rely on `GODEBUG` for runtime tuning, ensure you are using garble v0.16.0 or later.
+</Info>
+
+## When to use -tiny
+
+<CardGroup cols={2}>
+  <Card title="End-user distribution" icon="package">
+    Shipping a binary to end users who will never need to report a meaningful stack trace. The 15% size reduction is equivalent to what Android apps gain from ProGuard/R8.
+  </Card>
+  <Card title="CI release artifacts" icon="box">
+    Release artifacts built in CI where binary size affects download times or storage costs, and crashes are investigated through other means (crash reporters, sentry, etc.).
+  </Card>
+  <Card title="Embedded or constrained environments" icon="cpu">
+    Targets with limited flash or storage where every kilobyte counts and the runtime environment provides its own crash capture mechanism.
+  </Card>
+  <Card title="Anti-analysis hardening" icon="shield">
+    Scenarios where even obfuscated position data in the binary is considered an information leak, and you are willing to trade debuggability for a smaller attack surface.
+  </Card>
+</CardGroup>

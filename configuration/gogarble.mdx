@@ -1,0 +1,60 @@
+---
+title: "Controlling scope with GOGARBLE"
+description: "GOGARBLE is a comma-separated list of package path glob patterns that controls which packages garble obfuscates. It defaults to *, obfuscating everything."
+---
+
+`GOGARBLE` is the primary way to control which packages garble obfuscates during a build. It accepts a comma-separated list of glob patterns that are matched against package import paths. Any package whose path matches a pattern is obfuscated; packages that do not match are compiled normally by the underlying Go toolchain. This lets you obfuscate only the packages you own while leaving third-party dependencies untouched.
+
+## Default behavior
+
+Since v0.8.0, `GOGARBLE` defaults to `*`, which means garble obfuscates every package being built — including packages from the standard library when they are rebuilt. This is the safest default for most use cases: it provides the broadest coverage without requiring any configuration.
+
+## Pattern format
+
+The format is identical to `GOPRIVATE`: a comma-separated list of glob patterns where each pattern is matched as a prefix against the full import path. Run `go help private` for the authoritative description of the glob syntax.
+
+- A plain path like `github.com/myorg/myrepo` matches that exact package and all of its subpackages.
+- A wildcard like `github.com/myorg/*` matches all packages directly under `myorg`.
+- Multiple patterns are separated by commas with no spaces.
+
+## Examples
+
+<CodeGroup>
+
+```bash Obfuscate everything (default)
+GOGARBLE=* garble build ./cmd/foo
+```
+
+```bash Obfuscate only your own package
+GOGARBLE=github.com/myorg/myrepo garble build ./cmd/foo
+```
+
+```bash Obfuscate all packages under an org
+GOGARBLE=github.com/myorg/* garble build ./cmd/foo
+```
+
+```bash Obfuscate multiple specific packages
+GOGARBLE=github.com/myorg/myrepo,github.com/myorg/shared garble build ./cmd/foo
+```
+
+</CodeGroup>
+
+## Packages not matched by GOGARBLE
+
+Packages whose import paths do not match any pattern in `GOGARBLE` are passed through to the Go compiler unchanged. Their symbol names, string literals, and position information are preserved in the final binary. This is useful when a third-party dependency uses heavy reflection (for example, serialization libraries that inspect struct field names at run time), which can break when identifiers are renamed by obfuscation.
+
+<Tip>
+  If a dependency breaks under obfuscation, narrow `GOGARBLE` to exclude its import path rather than disabling obfuscation entirely. For example: `GOGARBLE=github.com/myorg/*` leaves all third-party packages unobfuscated while still protecting your own code.
+</Tip>
+
+## Standard library packages
+
+When `GOGARBLE=*` (the default), the standard library packages that are rebuilt as part of your program are also obfuscated. Narrowing `GOGARBLE` to only your own packages will leave the standard library unobfuscated, which is usually the right choice since `*` matching the standard library can occasionally cause issues with packages that rely on specific internal symbol names.
+
+## Deprecation note
+
+Before v0.5.0, garble read `GOPRIVATE` to determine which packages to obfuscate. That variable is now ignored. If you have `GOPRIVATE` set in your environment for use with `go` module tooling, it will have no effect on garble's behavior. Set `GOGARBLE` explicitly instead.
+
+<Note>
+  The glob pattern format for `GOGARBLE` is the same as `GOPRIVATE`. Run `go help private` for full documentation on how prefix glob matching works.
+</Note>

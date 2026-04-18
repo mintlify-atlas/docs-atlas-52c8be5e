@@ -1,0 +1,160 @@
+---
+title: "Contributing to garble"
+description: "How to contribute to garble: running tests, understanding the toolexec build model, working with bundled x/tools packages, and running benchmarks."
+---
+
+Garble welcomes new contributors. This guide covers the practical mechanics of contributing: ground rules, the test suite, how garble's build model works, development tools, and how to benchmark changes.
+
+For design decisions, read the [README](https://github.com/burrowers/garble/blob/master/README.md) first—it explains the tool's goals and mechanism at a high level.
+
+## Ground rules
+
+Before writing code, keep these in mind:
+
+- **Open an issue before major changes.** For new features or significant redesigns, open an issue to discuss the approach before investing time in an implementation. This avoids duplicate effort and design misalignment.
+- **All behavior changes need a test.** Features, flag changes, and bug fixes must include a test that would fail without the change.
+- **PRs require at least one review and passing CI.** No change is merged without a reviewer sign-off.
+- **Add yourself to AUTHORS.** On your first contribution, add your name to the [AUTHORS file](https://github.com/burrowers/garble/blob/master/AUTHORS).
+- **Community chat.** The `#obfuscation` channel on the [Gophers Slack](https://invite.slack.golangbridge.org/) is the place to ask questions and discuss ideas informally.
+
+## Testing
+
+Run the full test suite with:
+
+```bash
+go test ./...
+```
+
+Most tests are written using [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript) and live under `testdata/scripts/`. Testscript lets each test file describe a set of files and a sequence of shell-like commands to execute, making it easy to write end-to-end build tests without a full Go test harness.
+
+<Note>
+For editor support of testscript files in VS Code (syntax highlighting and formatting), install the [vscode-testscript](https://marketplace.visualstudio.com/items?itemName=twpayne.vscode-testscript) extension.
+</Note>
+
+Because the tests run real Go builds, they are slow. On a typical laptop, `go test` can take over 30 seconds. Two flags help:
+
+```bash
+# Skip the most expensive tests
+go test -short ./...
+
+# Run a single testscript file (e.g., testdata/scripts/literals.txt)
+go test -run Script/literals ./...
+```
+
+## The toolexec build model
+
+Understanding how garble integrates with Go's toolchain is essential for working on garble itself.
+
+When you run `go build`, Go loads all required packages and then executes distinct build steps—calls to `asm`, `compile`, and `link`—each in a separate process:
+
+```
+go build ./main
+    ↳ …/compile -p project.com/library library.go
+    ↳ …/compile -p main main.go
+    ↳ …/link -o main.exe
+```
+
+`garble build` translates to `go build -toolexec=garble`. The `-toolexec` flag tells Go to prefix every tool invocation with the specified command. So instead of running `…/compile foo.go`, Go runs `garble …/compile foo.go`, giving garble the opportunity to transform the source before it reaches the compiler:
+
+```
+garble build ./main
+    ↳ go build -toolexec=garble ./main
+        ↳ garble …/compile -p project.com/library library.go
+            ↳ …/compile -p project.com/library library.go
+        ↳ garble …/compile -p main main.go
+            ↳ …/compile -p main main.go
+        ↳ garble …/link -o main.exe
+            ↳ …/link -o main.exe
+```
+
+This means garble runs as multiple processes during a single build: one top-level process that sets up the build, and one process for each compile or link step. To share information efficiently across these processes, the top-level garble process loads all package metadata upfront and writes it to a file that sub-processes consume. Each sub-process also writes its own cached output (such as which names could not be obfuscated) for downstream packages to read.
+
+Go builds packages in parallel when possible, with each package waiting only on its direct dependencies. Garble mirrors this model fully, which is how it supports Go's build cache and incremental builds.
+
+## Development tips
+
+**See what garble is doing:**
+
+```bash
+garble -debug build ./...
+```
+
+Prints garble's actions to stderr as it processes each package. Output is deduplicated automatically.
+
+**Inspect the obfuscated source:**
+
+```bash
+garble -debugdir=out build ./...
+```
+
+Writes the obfuscated source tree to `out/`. Compare the original and obfuscated versions side-by-side to understand a transformation or reproduce a minimal test case.
+
+**Generate `go/ast` nodes:**
+
+When you need to inject code into the AST, don't write `go/ast` nodes by hand. Use [astextract](https://lu4p.github.io/astextract/) to generate the correct node structure by typing Go source code into the tool.
+
+**Minimize before debugging:**
+
+When investigating a build failure, move the suspect code into a new package with minimal dependencies before running `-debug` or `-debugdir`. Fewer packages means less output and a cleaner signal.
+
+## Bundled x/tools packages
+
+`bundled_typeutil.go` and `bundled_typeparams.go` are modified copies of packages from `golang.org/x/tools`. Garble modifies [`typeutil.Hasher`](https://pkg.go.dev/golang.org/x/tools/go/types/typeutil#Hasher) to exclude struct field tags from its hash algorithm, because struct field tags do not affect type identity. The `typeparams` package is bundled alongside it because `typeutil` imports it as an internal package.
+
+Garble's manual edits are marked with `// NOTE(garble)` comments. The `//go:generate` lines added by `bundle` are removed to prevent re-running the tool from overwriting the edits.
+
+To update these bundled files to a newer upstream version:
+
+<Steps>
+  <Step title="Update the dependency">
+    ```bash
+    go get golang.org/x/tools@latest
+    ```
+  </Step>
+  <Step title="Re-bundle the packages">
+    ```bash
+    go tool bundle -o bundled_typeutil.go golang.org/x/tools/go/types/typeutil
+    go tool bundle -o bundled_typeparams.go golang.org/x/tools/internal/typeparams
+    ```
+  </Step>
+  <Step title="Re-apply garble's edits">
+    Manually re-apply the changes marked with `// NOTE(garble)`. Remove the `//go:generate` lines and any bundled API not reachable from `typeutil_Hasher`.
+  </Step>
+  <Step title="Verify">
+    Inspect the diff to confirm the changes look reasonable and none of garble's edits were lost. Run `staticcheck` to ensure no unused code remains.
+  </Step>
+</Steps>
+
+## Benchmarking
+
+A build benchmark is available to measure the cost of building a simple main program with and without caching. Use it with [benchstat](https://golang.org/x/perf/cmd/benchstat) to compare two versions of garble:
+
+```bash
+# Capture baseline results (6 runs, 5 iterations each)
+go test -run=- -bench=. -count=6 -benchtime=5x > old.txt
+
+# Switch to the branch with your change
+git checkout your-optimization
+
+# Capture results after the change
+go test -run=- -bench=. -count=6 -benchtime=5x > new.txt
+
+# Compare
+benchstat old.txt new.txt
+```
+
+<Warning>
+Run benchmarks on a quiet machine. Close browsers, chat apps, music players, and any other program that uses CPU or I/O. Background activity skews results. Each `go test` invocation takes approximately one minute on a laptop.
+</Warning>
+
+A higher `-benchtime` value produces more stable per-run numbers; a higher `-count` produces more reliable statistical results. The defaults above are a reasonable starting point. Here is an example of the output format when no change was made:
+
+```
+name             old time/op       new time/op       delta
+Build/Cache-8          165ms ± 3%        165ms ± 2%   ~     (p=1.000 n=6+6)
+Build/NoCache-8        1.26s ± 7%        1.27s ± 5%   ~     (p=0.699 n=6+6)
+
+name             old bin-B         new bin-B         delta
+Build/Cache-8          6.36M ± 0%        6.36M ± 0%   ~     (all equal)
+Build/NoCache-8        6.36M ± 0%        6.36M ± 0%   ~     (all equal)
+```

@@ -1,0 +1,92 @@
+---
+title: "garble test — run tests on obfuscated code"
+description: "garble test wraps go test to run your test suite with full obfuscation applied. Vet is disabled by default to avoid false positives on obfuscated code."
+---
+
+`garble test` is a direct replacement for `go test` that compiles and runs your test suite with full obfuscation applied. Using it is the most reliable way to catch any issues that obfuscation might introduce before shipping a production build. All standard `go test` flags and package patterns work without modification — just swap `go test` for `garble test`.
+
+## Synopsis
+
+```
+garble [garble flags] test [go test flags] [packages]
+```
+
+Garble flags must appear **before** the `test` command. All `go test` flags and package patterns follow after it, in the same positions they would occupy in a plain `go test` invocation.
+
+```bash
+# Run all tests in the module
+garble test ./...
+
+# Garble flags before the command, go test flags after
+garble -literals test -run TestFoo ./pkg/...
+```
+
+## How it differs from `go test`
+
+**Vet is disabled by default.** When `garble test` runs `go test` internally, it appends `-vet=off` to the arguments. Vet checks operate on the obfuscated source, where identifier names are hashes rather than meaningful names, so vet produces spurious warnings or fails on code that is perfectly correct in its original form. You can re-enable vet explicitly:
+
+```bash
+garble test -vet=all ./...
+```
+
+**Test binaries are obfuscated.** The compiled test binary contains the same obfuscated identifiers, hashed package paths, and stripped metadata as a production `garble build` binary. This means reflection-based code, `fmt.Sprintf("%T", ...)` calls, and anything that reads identifier names at runtime will behave the same in tests as it will in the final binary.
+
+**The `-test` flag is forwarded to `go list`.** Internally, garble calls `go list` to enumerate all packages before compiling. For `garble test`, it appends `-test` to that `go list` invocation so test variants of packages are correctly included in the listing.
+
+## Build caching
+
+Test binaries compiled by `garble test` use the same caching mechanism as `garble build`. If neither the source code nor any garble flags have changed since the last run, the cached test binary is reused and tests run immediately. This matches the behaviour of `go test`'s own caching, so incremental `garble test ./...` runs on unchanged code are fast.
+
+## Examples
+
+**Run all tests in the module:**
+
+```bash
+garble test ./...
+```
+
+**Run tests for a specific package:**
+
+```bash
+garble test ./pkg/crypto
+```
+
+**Run a single test function:**
+
+```bash
+garble test -run TestEncrypt ./pkg/crypto
+```
+
+**Run tests with literal obfuscation (match the production build flags):**
+
+```bash
+garble -literals test ./...
+```
+
+**Run tests with a fixed seed to match a specific production build:**
+
+```bash
+garble -seed=o9WDTZ4CN4w test ./...
+```
+
+**Run tests with verbose output:**
+
+```bash
+garble test -v ./...
+```
+
+**Run tests with a timeout:**
+
+```bash
+garble test -timeout=60s ./...
+```
+
+**Run tests with build tags:**
+
+```bash
+garble -literals test -tags=integration ./...
+```
+
+<Note>
+  Always use the same garble flags for `garble test` as you use for your production `garble build`. Differences in flags such as `-literals` or `-seed` will produce different obfuscation, so tests would run against a differently-obfuscated binary than the one you ship.
+</Note>

@@ -1,0 +1,73 @@
+---
+title: "Garble caveats and limitations"
+description: "Known limitations of garble: exported methods are not obfuscated, Go plugins are unsupported, and some runtime APIs do not work in obfuscated binaries."
+---
+
+Garble is a mature tool, but it has known limitations rooted in how Go is designed. Most of these can improve with time and effort. This page documents the current shortcomings so you can plan around them.
+
+<AccordionGroup>
+  <Accordion title="Exported methods are not obfuscated">
+    Exported methods—methods whose names begin with a capital letter—are never obfuscated by garble. A method may satisfy an interface defined in another package, and garble cannot always determine whether a given exported method is required for interface satisfaction. Obfuscating such a method would cause a compile-time or runtime type mismatch.
+
+    This is a known limitation tracked in [#3](https://github.com/burrowers/garble/issues/3). The area is a work in progress. Unexported methods, function names, and type names are obfuscated as normal.
+  </Accordion>
+
+  <Accordion title="No way to exclude individual files or packages from obfuscation">
+    `GOGARBLE` lets you specify which packages to obfuscate using glob patterns (the same format as `GOPRIVATE`). However, there is no supported mechanism to exclude individual files within a package or to exclude a specific package while keeping it part of the build.
+
+    ```bash
+    # Obfuscate only your own packages, not third-party dependencies
+    GOGARBLE=your.company/... garble build ./...
+    ```
+
+    If you find yourself wanting to exclude something to work around a bug, the right path is to [file the bug](https://github.com/burrowers/garble/issues) rather than work around it. The project relies on bug reports to improve coverage.
+  </Accordion>
+
+  <Accordion title="Package initialization order may change">
+    Go [initializes packages](https://go.dev/ref/spec#Program_initialization) one at a time: imported packages are always initialized before their importers, and among packages at the same level, initialization proceeds in the lexical order of their import paths.
+
+    Because garble obfuscates import paths, the lexical ordering of those paths changes, which can change the initialization order of packages at the same dependency level. If your program relies on a specific `init()` ordering between sibling packages, this may cause subtle bugs.
+
+    The fix is to express the required ordering explicitly through direct imports rather than relying on the implicit lexical ordering.
+  </Accordion>
+
+  <Accordion title="Go plugins are not supported">
+    Go plugins (built with `go build -buildmode=plugin`) are not currently supported by garble. See [#87](https://github.com/burrowers/garble/issues/87) for the tracking issue.
+
+    If you need to share code dynamically, consider RPC-based approaches or distributing obfuscated source as described in the [use cases guide](/guides/use-cases).
+  </Accordion>
+
+  <Accordion title="git is required">
+    Garble requires `git` to be installed and available on `$PATH`. Garble uses `git apply` to patch the Go linker at build time. This dependency can be removed once [go-gitdiff supports non-strict patches](https://github.com/bluekeyes/go-gitdiff/issues/30).
+
+    If `git` is not present, `garble build` will fail early with an error. Ensure `git` is installed in your build environment, including CI containers.
+  </Accordion>
+
+  <Accordion title="runtime.GOROOT() and runtime/debug.ReadBuildInfo() do not work">
+    In obfuscated binaries, [`runtime.GOROOT()`](https://pkg.go.dev/runtime#GOROOT) and [`runtime/debug.ReadBuildInfo()`](https://pkg.go.dev/runtime/debug#ReadBuildInfo) return empty or incorrect values. Garble strips the build and module information that these functions depend on.
+
+    This can have downstream effects. For example, the Go standard library uses `GOROOT` to locate timezone data as a fallback when the system timezone database is not available. If your program loads timezones and may run on systems without a system timezone database, this can cause failures. See the [related Go issue](https://github.com/golang/go/issues/51473#issuecomment-2490564684).
+
+    Mitigation: embed timezone data directly in your binary using `time/tzdata`:
+
+    ```go
+    import _ "time/tzdata"
+    ```
+  </Accordion>
+
+  <Accordion title="Literal obfuscation is reversible with enough effort">
+    When `-literals` is used, string literals and other constant expressions are replaced with runtime expressions that resolve to the same value. This makes the values harder to find with a simple binary search, but the transformation can be reversed by a dedicated analyst with enough time and tooling. See [#984](https://github.com/burrowers/garble/issues/984) for details and ongoing improvement efforts.
+
+    `-literals` is opt-in because it can slow down builds and increase binary size. It is not a substitute for proper key management or access controls on sensitive data.
+
+    Note: constant expressions (those in a `const` declaration) cannot be obfuscated at all, because they are resolved entirely at compile time.
+  </Accordion>
+
+  <Accordion title="-tiny makes debugging harder">
+    The `-tiny` flag removes the runtime code responsible for printing panics, fatal errors, and stack traces. When a panic occurs in a binary built with `-tiny`, the program exits silently with no output. The panic can still be caught internally with `recover`, but nothing is printed to stderr.
+
+    Additionally, source code positions and many symbol names are stripped, so `garble reverse` is generally not useful for `-tiny` binaries.
+
+    Use `-tiny` only for production release builds where binary size is a priority, not for development or staging environments where you may need to diagnose crashes.
+  </Accordion>
+</AccordionGroup>

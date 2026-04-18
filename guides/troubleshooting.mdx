@@ -1,0 +1,108 @@
+---
+title: "Troubleshoot garble build failures"
+description: "Debug common garble errors: version mismatches, reflection-related type errors, linkname injection failures, and packages that fail to build when obfuscated."
+---
+
+Most garble build failures fall into a small number of categories. This page describes each common failure, its cause, and how to resolve it.
+
+## "cannot use T1 as T2" — type errors with reflection
+
+**Symptom:** The build fails with an error like `cannot use *MyType as *MyOtherType` or `cannot convert T1 to T2`.
+
+**Cause:** Garble obfuscates type names by default. If a type is used with `reflect` at runtime and garble did not detect that usage, it will obfuscate the name—but the program expects the original name to be present for the reflect call to succeed.
+
+**Solution:** Since v0.14.0, garble uses SSA (static single-assignment) analysis across the entire build to detect reflect usage and automatically preserve those names. Most cases are handled automatically. If you still hit this error on a recent garble version, it is a bug—please [file an issue](https://github.com/burrowers/garble/issues) with a minimal reproducer.
+
+## "garble was built with X and can't be used with Y"
+
+**Symptom:** Running `garble build` produces an error stating that garble was built with one Go version and cannot be used with another.
+
+**Cause:** The `garble` binary in your `$PATH` was compiled with an older version of Go than the `go` binary currently active in your `$PATH`. Garble is tightly coupled to the Go toolchain version it was built with.
+
+**Solution:** Rebuild garble with the current Go version:
+
+```bash
+go install mvdan.cc/garble@latest
+```
+
+This fetches and builds the latest release of garble using your current Go toolchain.
+
+## "linked object header mismatch"
+
+**Symptom:** `garble build` fails with `linked object header mismatch`.
+
+**Cause:** When `GOTOOLCHAIN` is set and Go performs a transparent toolchain upgrade, garble can accidentally mix compiled artifacts from the original and upgraded toolchain versions. This was fixed in v0.14.2.
+
+**Solution:** Ensure you are running garble v0.14.2 or later, and rebuild garble after any Go toolchain upgrade:
+
+```bash
+go install mvdan.cc/garble@latest
+```
+
+If you are using `GOTOOLCHAIN=auto` or `GOTOOLCHAIN=<version>`, upgrading garble after each Go upgrade prevents this mismatch.
+
+## Packages with `//go:linkname` that inject into runtime
+
+**Symptom:** `garble build` fails with a clear error message about a package that injects function headers into the runtime via `//go:linkname`.
+
+**Cause:** Some packages—notably `github.com/bytedance/sonic/loader`—use `//go:linkname` to inject function definitions directly into the Go runtime. This technique is incompatible with an obfuscated runtime, where the names those packages expect to link against no longer exist under their original names. Since v0.15.0, garble detects this and fails with an explicit message rather than a confusing linker error.
+
+**Solution:** Narrow `GOGARBLE` to exclude the offending package's path prefix. `GOGARBLE` uses prefix glob matching (like `GOPRIVATE`) — it does not support negation. Set it to only the packages you own:
+
+```bash
+# Obfuscate only your own packages, leaving bytedance/sonic unobfuscated
+GOGARBLE=your.company/myapp garble build ./...
+```
+
+If the dependency is pulled in transitively and you cannot avoid it, consider replacing it with a compatible alternative that does not inject into the runtime.
+
+## Inspecting obfuscated code with `-debugdir`
+
+When a build fails or produces unexpected output, inspecting the obfuscated source tree is often the fastest way to understand what garble did.
+
+```bash
+garble -debugdir=out build ./...
+```
+
+This writes both the original and obfuscated source trees into the `out/` directory. You can compare files side-by-side to see exactly how garble transformed your code.
+
+<Note>
+`-debugdir` clears and recreates the output directory on each run. However, since v0.14.2, garble refuses to delete a non-empty directory if its contents were not created by a previous `-debugdir` invocation. This prevents accidentally overwriting important files.
+</Note>
+
+The `out/` directory is also useful for writing a minimal reproducer: copy the obfuscated source of the smallest package involved in the failure into a standalone module and file it with your bug report.
+
+## Verbose output with `-debug`
+
+For a high-level log of what garble is doing during a build, use the `-debug` flag:
+
+```bash
+garble -debug build ./...
+```
+
+Garble prints its actions to stderr as it processes each package. Duplicate lines are deduplicated automatically, so the output stays manageable even for large builds.
+
+Combine `-debug` with a narrow `GOGARBLE` pattern to focus output on the packages you care about:
+
+```bash
+GOGARBLE=your.company/suspect/pkg garble -debug build ./...
+```
+
+## Minimizing a reproducer
+
+When investigating a build failure or unexpected obfuscation, the most effective approach is to reduce the failing input to the smallest case that still reproduces the problem. A smaller reproducer is easier to understand, easier to test against, and more useful in a bug report.
+
+<Steps>
+  <Step title="Identify the suspect code">
+    Use `garble -debug build` or `garble -debugdir=out build` to identify which package or file is involved in the failure.
+  </Step>
+  <Step title="Isolate the code">
+    Move the suspect code into one or two new packages with as few dependencies as possible. A package that imports only the standard library is ideal.
+  </Step>
+  <Step title="Verify the reproducer">
+    Run `garble build` on the isolated package and confirm the failure still occurs.
+  </Step>
+  <Step title="File the bug">
+    [Open an issue](https://github.com/burrowers/garble/issues) with the minimal reproducer, the full error output, and your Go and garble versions (`go version` and `garble -h`).
+  </Step>
+</Steps>
